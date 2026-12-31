@@ -1,0 +1,64 @@
+name: "Copilot Setup Steps"
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - ".github/workflows/copilot-setup-steps.yml"
+  pull_request:
+    paths:
+      - ".github/workflows/copilot-setup-steps.yml"
+
+jobs:
+  copilot-setup-steps:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install notebook dependencies (CPU PyTorch)
+        run: |
+          python -m pip install --upgrade pip
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install tiktoken nbconvert nbclient ipykernel jupyter-client requests
+
+      - name: Pre-seed default tiktoken GPT-2 cache
+        run: |
+          CACHE_DIR="/tmp/data-gym-cache"
+          mkdir -p "$CACHE_DIR"
+          curl -fsSL https://huggingface.co/openai-community/gpt2/resolve/main/vocab.json \
+            -o "$CACHE_DIR/6c7ea1a7e38e3a7f062df639a5b80947f075ffe6"
+          curl -fsSL https://huggingface.co/openai-community/gpt2/resolve/main/merges.txt \
+            -o "$CACHE_DIR/6d1cbeee0f20b3d9449abfede4726ed8212e3aee"
+          cd "$CACHE_DIR"
+          echo "196139668be63f3b5d6574427317ae82f612a97c5d1cdaf36ed2256dbf636783  6c7ea1a7e38e3a7f062df639a5b80947f075ffe6" | sha256sum -c -
+          echo "1ce1664773c50f3e0cc8842619a93edc4624525b728b188a9e0be33b7726adc5  6d1cbeee0f20b3d9449abfede4726ed8212e3aee" | sha256sum -c -
+
+      - name: Verify offline tiktoken and notebook kernel execution
+        run: |
+          env -u TIKTOKEN_CACHE_DIR -u DATA_GYM_CACHE_DIR python - <<'PY'
+          import tiktoken
+          import torch
+          import nbformat
+          from nbclient import NotebookClient
+
+          enc = tiktoken.get_encoding("gpt2")
+          assert enc.decode(enc.encode("Hello world")) == "Hello world"
+          assert enc.encode("<|endoftext|>", allowed_special={"<|endoftext|>"}) == [50256]
+
+          nb = nbformat.v4.new_notebook()
+          nb.cells.append(nbformat.v4.new_code_cell("import tiktoken; print(tiktoken.get_encoding('gpt2').encode('Hello'))"))
+          NotebookClient(nb, timeout=60, kernel_name="python3").execute()
+          print("Smoke test passed: offline tiktoken and kernel execution OK; torch", torch.__version__)
+          PY
